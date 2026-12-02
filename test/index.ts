@@ -54,6 +54,18 @@ expect.error(Iron.generateKey('password', 'password'))
 expect.error(Iron.generateKey('password'))
 
 
+// fingerprint()
+
+expect.type<Iron.Fingerprint>(Iron.fingerprint(password))
+expect.type<Iron.Fingerprint>(Iron.fingerprint(buffer))
+expect.type<Iron.Fingerprint>(Iron.fingerprint({ secret: password }))
+expect.type<Iron.Fingerprint>(Iron.fingerprint({ encryption: buffer, integrity: buffer }))
+expect.type<string>(Iron.fingerprintPrefix)
+
+expect.error(Iron.fingerprint(256))
+expect.error(Iron.fingerprint({ foo: 'bar' }))
+
+
 // encrypt()
 
 Iron.encrypt(password, options, 'hello')

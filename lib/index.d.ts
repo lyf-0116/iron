@@ -113,27 +113,31 @@ Password secret string or buffer.
 type Password = string | Buffer
 
 
+/**
+Deterministic fingerprint of a password key material, prefixed with `fingerprintPrefix`.
+*/
+export type Fingerprint = string
+
+
 declare namespace password {
 
     /**
-    Secret object with optional id.
+    Secret object.
     */
     interface Secret {
-        id?: string,
         secret: Password
     }
 
     /**
-    Secret object with optional id and specified password for each encryption and integrity.
+    Secret object with a specified password for each encryption and integrity.
     */
     interface Specific {
-        id?: string,
         encryption: Password,
         integrity: Password
     }
 
     /**
-    Key-value pairs hash of password id to value
+    Key-value pairs hash of legacy password id or key fingerprint to value
     */
     interface Hash {
         [id: string]: Password | Secret | Specific;
@@ -163,6 +167,12 @@ export const macFormatVersion: string;
 MAC normalization prefix.
 */
 export const macPrefix: string;
+
+
+/**
+Key fingerprint prefix included in the ticket key identifier.
+*/
+export const fingerprintPrefix: string;
 
 
 /**
@@ -213,10 +223,20 @@ export function hmacWithPassword(password: Password, options: GenerateKeyOptions
 
 
 /**
+Calculates a deterministic fingerprint of the password key material
+
+@param password - A string, buffer, or object containing the key material
+
+@returns A prefixed fingerprint safe to use as a key in the password hash
+*/
+export function fingerprint(password: Password | password.Secret | password.Specific): Fingerprint
+
+
+/**
 Serializes, encrypts, and signs objects into an iron protocol string
 
 @param object - Data being sealed
-@param password - A string, buffer, or object
+@param password - A string, buffer, or object containing the key material
 @param options - Object used to customize the key derivation algorithm
 
 @returns Iron sealed string

@@ -120,11 +120,9 @@ Seriealizes, encrypts, and signs objects into an **iron** protocol string where:
     - a key buffer used as-is (after validating sufficient length based on the algorithm used).
 
     - an object with:
-        - `id` - a password identifier (must consist of only letters, numbers, and `_`).
         - `secret` - a password string or key buffer used for both encryption and integrity.
     
     - an object with:
-        - `id` - a password identifier (must consist of only letters, numbers, and `_`).
         - `encryption` - a password string or key buffer used for encryption.
         - `integrity` - a password string or key buffer used for integrity.
 
@@ -132,12 +130,18 @@ Seriealizes, encrypts, and signs objects into an **iron** protocol string where:
 
 Return value: **iron** sealed string.
 
-Note: assigning the password used an `id` allows for password rotation to improve the security of
-your deployment. Passwords should be rotated over time to reduce the risk of compromised security.
-When providing a password id, the id is included with the **iron** protocol string and it must
-match the id used to unseal.
+Note: instead of relying on a caller supplied identifier, every ticket records a fingerprint of
+the key material used to seal it. The fingerprint is calculated with `fingerprint()` and included
+with the **iron** protocol string, so a ticket always reveals which key produced it even when the
+caller supplies no id. This allows for password rotation to improve the security of your deployment:
+passwords should be rotated over time to reduce the risk of compromised security, and the key set
+passed to `unseal()` is matched against the fingerprint embedded in each ticket.
 
-It is recommended to combine password id with the `ttl` option to generate **iron** protocol
+Tickets produced by older versions of this module carry a caller supplied password id (or an empty
+string) in the same position. Those legacy ids remain supported and are looked up directly in the
+key set, with an empty id falling back to the `default` key.
+
+It is recommended to combine key fingerprints with the `ttl` option to generate **iron** protocol
 strings of limited time validity which also allow for rotating passwords without the need to keep
 all previous passwords around (only the number of passwords used within the ttl window).
 
@@ -154,7 +158,7 @@ Verifies, decrypts, and reconstruct an **iron** protocol string into an object w
 
     - a key buffer used as-is (after validating sufficient length based on the algorithm used).
 
-    - an object with `id` as the key and value is one of:
+    - an object keyed by legacy password id (or any name) where each value is one of:
         - a password string or key buffer used for both encryption and integrity.
         - an object with:
             - `encryption` - a password string or key buffer used for encryption.
@@ -166,8 +170,27 @@ Verifies, decrypts, and reconstruct an **iron** protocol string into an object w
 Return value: the verified, decripted object.
 
 Note: In order to enable password rotation, the `password` argument can accept an object with more
-than one password, each keyed by its id. Together with the `ttl` option, the `password` object only
-needs to include the passwords used within the ttl window.
+than one password. Tickets sealed by this version are matched to a key by recomputing the key
+fingerprint, while legacy tickets are matched by their embedded id (with the `default` key used for
+an empty legacy id). Together with the `ttl` option, the `password` object only needs to include
+the passwords used within the ttl window.
+
+When unsealing fails, the error distinguishes between three cases so a rotation script can decide
+whether to re-seal or discard the ticket:
+
+- `Cannot find password: <id>` - no key in the key set matches the ticket fingerprint or legacy id.
+- `Bad hmac value` - the key was found but the ticket ciphertext was modified or corrupted.
+- `Failed parsing sealed object JSON: <message>` - the ticket decrypted but the content is not valid JSON.
+
+### `fingerprint(password)`
+
+Calculates a deterministic fingerprint of the password key material where:
+- `password` - a password string, key buffer, or an object with `secret` or `encryption` and
+  `integrity`.
+
+Return value: a string prefixed with the `fingerprintPrefix` value, safe to use as a key in the
+`unseal()` key set. The same key material always produces the same fingerprint and different key
+material produces a different one. `seal()` writes this fingerprint into the ticket automatically.
 
 ### `await generateKey(password, options)`
 

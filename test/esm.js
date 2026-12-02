@@ -25,6 +25,8 @@ describe('import()', () => {
             'default',
             'defaults',
             'encrypt',
+            'fingerprint',
+            'fingerprintPrefix',
             'generateKey',
             'hmacWithPassword',
             'macFormatVersion',

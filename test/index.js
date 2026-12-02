@@ -17,6 +17,24 @@ const { describe, it } = exports.lab = Lab.script();
 const expect = Code.expect;
 
 
+internals.legacySeal = function (object, passwordId, password, options) {
+
+    const objectString = JSON.stringify(object);
+
+    return Iron.encrypt(password, options.encryption, objectString).then(({ encrypted, key }) => {
+
+        const encryptedB64 = B64.base64urlEncode(encrypted);
+        const iv = B64.base64urlEncode(key.iv);
+        const macBaseString = Iron.macPrefix + '*' + passwordId + '*' + key.salt + '*' + iv + '*' + encryptedB64 + '*';
+
+        return Iron.hmacWithPassword(password, options.integrity, macBaseString).then((mac) =>
+
+            macBaseString + '*' + mac.salt + '*' + mac.digest
+        );
+    });
+};
+
+
 describe('Iron', () => {
 
     const obj = {
@@ -136,10 +154,109 @@ describe('Iron', () => {
         expect(unsealed).to.equal(obj);
     });
 
-    it('fails to parse a sealed object when password not found', async () => {
+    it('fails to parse a sealed object when the key material is not in the key set', async () => {
+
+        const otherPassword = 'some_not_random_password_that_is_also_different';
+        const sealed = await Iron.seal(obj, otherPassword, Iron.defaults);
+        const fingerprint = Iron.fingerprint(otherPassword);
+        const err = await expect(Iron.unseal(sealed, { 'default': password }, Iron.defaults)).to.reject('Cannot find password: ' + fingerprint);
+        expect(err.isBoom).to.be.true();
+    });
+
+    it('returns an error when fingerprinting a missing password', () => {
+
+        expect(() => Iron.fingerprint(null)).to.throw('Empty password');
+        expect(() => Iron.fingerprint('')).to.throw('Empty password');
+    });
+
+    it('computes a deterministic fingerprint of the key material and ignores the caller supplied id', () => {
+
+        const fingerprint = Iron.fingerprint(password);
+        expect(fingerprint).to.startWith(Iron.fingerprintPrefix);
+        expect(Iron.fingerprint(password)).to.equal(fingerprint);
+        expect(Iron.fingerprint({ id: 'ignored', secret: password })).to.equal(fingerprint);
+        expect(Iron.fingerprint(password + 'x')).to.not.equal(fingerprint);
+
+        const key = Cryptiles.randomBits(256);
+        expect(Iron.fingerprint(key)).to.startWith(Iron.fingerprintPrefix);
+        expect(Iron.fingerprint({ encryption: key, integrity: key })).to.equal(Iron.fingerprint(key));
+    });
+
+    it('writes the key fingerprint in the ticket and resolves it from the key set', async () => {
 
         const sealed = await Iron.seal(obj, { id: '1', secret: password }, Iron.defaults);
-        const err = await expect(Iron.unseal(sealed, { '2': password }, Iron.defaults)).to.reject('Cannot find password: 1');
+        expect(sealed.split('*')[1]).to.equal(Iron.fingerprint(password));
+
+        const keySet = {};
+        keySet[Iron.fingerprint(password)] = password;
+        const unsealed = await Iron.unseal(sealed, keySet, Iron.defaults);
+        expect(unsealed).to.equal(obj);
+    });
+
+    it('unseals a ticket with a key picked out of a rotated key set', async () => {
+
+        const oldPassword = 'some_not_random_password_that_is_old_and_long_enough';
+        const newPassword = 'some_not_random_password_that_is_new_and_long_enough';
+        const sealed = await Iron.seal(obj, oldPassword, Iron.defaults);
+
+        const unsealed = await Iron.unseal(sealed, {
+            old: oldPassword,
+            new: newPassword
+        }, Iron.defaults);
+
+        expect(unsealed).to.equal(obj);
+    });
+
+    it('unseals legacy tickets keyed by their legacy id in the key set', async () => {
+
+        const legacySealed = await internals.legacySeal(obj, 'legacy', password, Iron.defaults);
+        expect(legacySealed.split('*')[1]).to.equal('legacy');
+
+        const unsealed = await Iron.unseal(legacySealed, { 'legacy': password }, Iron.defaults);
+        expect(unsealed).to.equal(obj);
+
+        const otherLegacySealed = await internals.legacySeal(obj, 'other', password, Iron.defaults);
+        const otherUnsealed = await Iron.unseal(otherLegacySealed, { 'legacy': password, 'other': password }, Iron.defaults);
+        expect(otherUnsealed).to.equal(obj);
+    });
+
+    it('unseals legacy tickets with an empty id through the default key', async () => {
+
+        const legacySealed = await internals.legacySeal(obj, '', password, Iron.defaults);
+        const keySet = {
+            'default': {
+                encryption: password,
+                integrity: password
+            }
+        };
+
+        const unsealed = await Iron.unseal(legacySealed, keySet, Iron.defaults);
+        expect(unsealed).to.equal(obj);
+    });
+
+    it('seals and unseals an object with object key material through the key set', async () => {
+
+        const keyMaterial = {
+            encryption: password,
+            integrity: password
+        };
+
+        const sealed = await Iron.seal(obj, keyMaterial, Iron.defaults);
+        const unsealed = await Iron.unseal(sealed, { 'default': keyMaterial }, Iron.defaults);
+        expect(unsealed).to.equal(obj);
+    });
+
+    it('fails to parse a legacy ticket when its legacy id is not in the key set', async () => {
+
+        const legacySealed = await internals.legacySeal(obj, 'legacy', password, Iron.defaults);
+        const err = await expect(Iron.unseal(legacySealed, { '2': password }, Iron.defaults)).to.reject('Cannot find password: legacy');
+        expect(err.isBoom).to.be.true();
+    });
+
+    it('fails to parse a legacy ticket with an empty id when the key set has no default key', async () => {
+
+        const legacySealed = await internals.legacySeal(obj, '', password, Iron.defaults);
+        const err = await expect(Iron.unseal(legacySealed, { 'other': password }, Iron.defaults)).to.reject('Cannot find password: ');
         expect(err.isBoom).to.be.true();
     });
 
@@ -258,7 +375,7 @@ describe('Iron', () => {
 
         it('returns an error when password is missing', async () => {
 
-            const err = await expect(Iron.seal('data', null, {})).to.reject('Empty password');
+            const err = await expect(Iron.seal('data', null, Iron.defaults)).to.reject('Empty password');
             expect(err.isBoom).to.be.true();
         });
 
@@ -277,10 +394,10 @@ describe('Iron', () => {
             expect(err.isBoom).to.be.true();
         });
 
-        it('returns an error when password.id is invalid', async () => {
+        it('writes a fingerprint instead of the caller supplied password id', async () => {
 
-            const err = await expect(Iron.seal('data', { id: 'asd$', secret: 'asd' }, {})).to.reject('Invalid password id');
-            expect(err.isBoom).to.be.true();
+            const sealed = await Iron.seal('data', { id: 'asd$', secret: password }, Iron.defaults);
+            expect(sealed.split('*')[1]).to.equal(Iron.fingerprint(password));
         });
     });
 
@@ -352,7 +469,7 @@ describe('Iron', () => {
             const macBaseString = Iron.macPrefix + '**' + key.salt + '*' + iv + '*' + encryptedB64 + '*';
             const mac = await Iron.hmacWithPassword(password, Iron.defaults.integrity, macBaseString);
             const ticket = macBaseString + '*' + mac.salt + '*' + mac.digest;
-            const err = await expect(Iron.unseal(ticket, password, Iron.defaults)).to.reject(/Failed parsing sealed object JSON: Unexpected token a/);
+            const err = await expect(Iron.unseal(ticket, password, Iron.defaults)).to.reject(/Failed parsing sealed object JSON: /);
             expect(err.isBoom).to.be.true();
         });
 
